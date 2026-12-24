@@ -117,6 +117,23 @@ function isAlive(pid) {
 }
 
 /**
+ * En proot una misma carpeta puede aparecer con varias rutas (por ejemplo
+ * /sdcard/... y /mnt/sdcard/... son dos montajes del mismo directorio), y
+ * /proc/<pid>/cwd muestra la ruta del montaje anfitrión. Comparar textos
+ * haría creer que el proceso es de otra carpeta y se perdería su PID.
+ * Comparamos dispositivo e inodo, que sí identifican la misma carpeta.
+ */
+function sameDirectory(a, b) {
+  try {
+    const sa = fs.statSync(a);
+    const sb = fs.statSync(b);
+    return sa.isDirectory() && sb.isDirectory() && sa.dev === sb.dev && sa.ino === sb.ino;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Comprueba que el PID corresponde a un `node server/index.js` de esta
  * carpeta y no a un proceso distinto que reutilizó el número.
  */
@@ -127,18 +144,16 @@ function isOurServer(pid) {
     if (cmdline) {
       const parts = cmdline.split('\0').filter(Boolean);
       if (!parts.some((part) => part.endsWith('server/index.js'))) return false;
-      try {
-        const cwd = fs.realpathSync(`/proc/${pid}/cwd`);
-        if (cwd !== fs.realpathSync(ROOT)) return false;
-      } catch {
-        // Sin permiso para leer el cwd: basta con la línea de comandos.
-      }
-      return true;
+      // Se comprueba el directorio real del proceso; si no se puede leer
+      // /proc/<pid>/cwd (permisos), no nos fiamos solo de la línea de comandos.
+      return sameDirectory(`/proc/${pid}/cwd`, ROOT);
     }
   } catch {
-    // /proc no disponible.
+    // /proc no disponible (por ejemplo, fuera de Linux): sin más datos,
+    // aceptamos el PID vivo que guardó el propio arranque.
+    if (!fs.existsSync('/proc')) return true;
   }
-  return true;
+  return false;
 }
 
 function readState() {
