@@ -64,6 +64,35 @@ export function CameraResetIcon({ size = 22 }) {
   );
 }
 
+export function FirstPersonIcon({ size = 22 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" {...base}>
+      <path d="M4 8.5V5h3.5M20 8.5V5h-3.5M4 15.5V19h3.5M20 15.5V19h-3.5" />
+      <circle cx="12" cy="9.2" r="2.4" />
+      <path d="M7.6 17.4c.7-2.3 2.4-3.5 4.4-3.5s3.7 1.2 4.4 3.5" />
+    </svg>
+  );
+}
+
+export function OrbitViewIcon({ size = 22 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" {...base}>
+      <path d="M20.2 12a8.2 8.2 0 0 1-14.1 5.7M3.8 12a8.2 8.2 0 0 1 14.1-5.7" />
+      <path d="M18 3.3v3.2h-3.2M6 20.7v-3.2h3.2" />
+      <circle cx="12" cy="12" r="2.3" />
+    </svg>
+  );
+}
+
+export function ChatBubbleIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" {...base}>
+      <path d="M5 5.5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7.2L7 21v-3.5H5a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z" />
+      <path d="M8 10h8M8 13.2h5" />
+    </svg>
+  );
+}
+
 export function CheckIcon({ size = 16 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" {...base} strokeWidth={2.6}>

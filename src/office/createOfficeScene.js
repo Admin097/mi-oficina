@@ -4,6 +4,12 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { AGENTS } from '../../shared/office-config.js';
 import { PALETTE, addBox, addCyl, addPlane, addSphere, basicMat, mat } from './palette.js';
 import {
+  boxObstacle,
+  circleObstacle,
+  findNearestAgent,
+  resolvePlayerPosition,
+} from './firstPerson.js';
+import {
   makeAlertTexture,
   makeArtTextures,
   makeBossPlaqueTexture,
@@ -46,6 +52,37 @@ export const ROOM = {
 };
 
 const WINDOW = { x: 0.35, y: 2.14, width: 2.8, height: 2.0 };
+
+// Vista en primera persona: jugador (círculo en el plano XZ), velocidad y
+// distancias de interacción. El ojo queda a 1,6 m del suelo.
+const PLAYER = {
+  radius: 0.3,
+  eyeHeight: 1.6,
+  speed: 2.35,
+  lookSensitivity: 0.0042,
+  interactRadius: 2.2,
+  spawn: { x: -0.35, z: 3.0, yaw: 0, pitch: -0.04 },
+};
+const PLAYER_BOUNDS = {
+  minX: -ROOM.halfW,
+  maxX: ROOM.halfW,
+  minZ: ROOM.backZ,
+  maxZ: ROOM.frontZ,
+};
+
+function computeFpFov(aspect) {
+  if (aspect < 1) return THREE.MathUtils.clamp(72 + (1 - aspect) * 8, 72, 78);
+  return THREE.MathUtils.clamp(72 - (aspect - 1) * 6, 64, 72);
+}
+
+function localToWorld(originX, originZ, rotation, localX, localZ) {
+  const c = Math.cos(rotation);
+  const s = Math.sin(rotation);
+  return {
+    x: originX + localX * c + localZ * s,
+    z: originZ - localX * s + localZ * c,
+  };
+}
 
 const STATION_LAYOUTS = {
   programador: {
@@ -174,7 +211,7 @@ function addBracket(group, from, to) {
  * Crea toda la escena 3D de la oficina. Devuelve un controlador con
  * setAgents / setSelected / resetView / dispose.
  */
-export function createOfficeScene({ container, onSelectAgent }) {
+export function createOfficeScene({ container, onSelectAgent, onProximityChange }) {
   if (!container) throw new Error('Falta el contenedor de la escena.');
 
   const renderer = new THREE.WebGLRenderer({
@@ -208,6 +245,20 @@ export function createOfficeScene({ container, onSelectAgent }) {
   controls.maxAzimuthAngle = 0.8;
   controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_ROTATE };
   controls.target.set(0.05, 0.85, -1.05);
+
+  // Estado de la vista en primera persona (se activa con setFirstPerson).
+  let firstPerson = false;
+  let controlsPaused = false;
+  let savedOrbit = null;
+  const player = { ...PLAYER.spawn, height: PLAYER.eyeHeight };
+  const moveInput = { x: 0, y: 0 };
+  const velocity = { x: 0, z: 0 };
+  const keysPressed = new Set();
+  let bobPhase = 0;
+  let bobAmount = 0;
+  let nearbyAgentId = null;
+  const reducedMotion =
+    typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   /* --------------------------- Texturas --------------------------- */
   const textures = {
@@ -398,6 +449,7 @@ export function createOfficeScene({ container, onSelectAgent }) {
 
   /* ----------------------- Puestos de agentes ---------------------- */
   const stations = [];
+  const stationPoints = [];
   const hitMeshes = [];
   AGENTS.forEach((agent, index) => {
     const layout = STATION_LAYOUTS[agent.id];
@@ -417,6 +469,14 @@ export function createOfficeScene({ container, onSelectAgent }) {
     station.group.position.set(layout.position[0], layout.position[1], layout.position[2]);
     station.group.rotation.y = layout.rotation;
     scene.add(station.group);
+    const person = localToWorld(
+      layout.position[0],
+      layout.position[2],
+      layout.rotation,
+      layout.agentX,
+      -0.62,
+    );
+    stationPoints.push({ id: agent.id, x: person.x, z: person.z });
     stations.push({ id: agent.id, ...station });
     hitMeshes.push(station.hitMesh);
   });
@@ -434,6 +494,46 @@ export function createOfficeScene({ container, onSelectAgent }) {
   const bossSideShadow = makeShadow(textures.shadow, 0.45, 0.45, 0.4);
   bossSideShadow.position.set(-1.74, 0.012, 2.86);
   scene.add(bossSideShadow);
+
+  /* ---------------------- Colisiones del jugador -------------------- */
+  // Cada mueble alto o puesto de trabajo bloquea el paso en primera persona.
+  // Las cajas se describen en el mismo espacio local que su grupo Three.js.
+  const colliders = [];
+  const addBoxCollider = (x, z, halfW, halfD, rotation = 0) => {
+    colliders.push(boxObstacle(x, z, halfW, halfD, rotation));
+  };
+  const addCircleCollider = (x, z, radius) => {
+    colliders.push(circleObstacle(x, z, radius));
+  };
+
+  AGENTS.forEach((agent) => {
+    const layout = STATION_LAYOUTS[agent.id];
+    const center = localToWorld(
+      layout.position[0],
+      layout.position[2],
+      layout.rotation,
+      layout.agentX * 0.5,
+      -0.32,
+    );
+    addBoxCollider(center.x, center.z, 1.04, 1.0, layout.rotation);
+  });
+
+  {
+    // Escritorio del jefe (tablero + silla).
+    const center = localToWorld(-3.02, 2.58, 0.24, 0, -0.34);
+    addBoxCollider(center.x, center.z, 1.2, 0.92, 0.24);
+  }
+  addCircleCollider(-1.74, 2.86, 0.22); // planta del escritorio del jefe
+  addBoxCollider(4.84, 2.32, 1.15, 0.5, -Math.PI / 2); // sofá
+  addCircleCollider(3.5, 2.16, 0.62); // mesita de centro
+  addCircleCollider(4.92, 0.72, 0.24); // lámpara de pie
+  addBoxCollider(ROOM.halfW - 0.2, -3.02, 0.9, 0.2, -Math.PI / 2); // estantería
+  addCircleCollider(-5.02, -3.9, 0.42); // plantas grandes
+  addCircleCollider(1.7, -3.94, 0.36);
+  addCircleCollider(-5.08, 0.2, 0.28);
+  addCircleCollider(-5.0, 3.82, 0.4);
+  addCircleCollider(4.98, 3.93, 0.36);
+  addCircleCollider(0.55, 1.18, 0.3); // gato dormido
 
   /* -------------------- Cámara: vista y ajuste --------------------- */
   const baseTarget = new THREE.Vector3(0.05, 0.85, -1.05);
@@ -468,6 +568,21 @@ export function createOfficeScene({ container, onSelectAgent }) {
   }
 
   function resetView(instant = false) {
+    if (firstPerson) {
+      player.x = PLAYER.spawn.x;
+      player.z = PLAYER.spawn.z;
+      player.yaw = PLAYER.spawn.yaw;
+      player.pitch = PLAYER.spawn.pitch;
+      velocity.x = 0;
+      velocity.z = 0;
+      bobPhase = 0;
+      bobAmount = 0;
+      moveInput.x = 0;
+      moveInput.y = 0;
+      keysPressed.clear();
+      applyFirstPersonCamera();
+      return;
+    }
     userInteracted = false;
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
@@ -493,10 +608,162 @@ export function createOfficeScene({ container, onSelectAgent }) {
     };
   }
 
+  function applyFirstPersonCamera() {
+    const bob = reducedMotion ? 0 : Math.sin(bobPhase) * 0.02 * bobAmount;
+    camera.position.set(player.x, player.height + bob, player.z);
+    camera.rotation.set(player.pitch, player.yaw, 0, 'YXZ');
+  }
+
+  function applyLookDelta(dx, dy) {
+    if (!firstPerson || controlsPaused) return;
+    player.yaw -= dx * PLAYER.lookSensitivity;
+    player.pitch -= dy * PLAYER.lookSensitivity;
+    player.pitch = THREE.MathUtils.clamp(player.pitch, -1.05, 1.05);
+    player.yaw = Math.atan2(Math.sin(player.yaw), Math.cos(player.yaw));
+    applyFirstPersonCamera();
+  }
+
+  function setFirstPersonMode(active) {
+    const next = Boolean(active);
+    if (next === firstPerson) return;
+    firstPerson = next;
+
+    if (firstPerson) {
+      resetAnimation = null;
+      savedOrbit = {
+        position: camera.position.clone(),
+        target: controls.target.clone(),
+        fitDistance,
+      };
+      controls.enabled = false;
+      const width = Math.max(1, container.clientWidth);
+      const height = Math.max(1, container.clientHeight);
+      camera.aspect = width / height;
+      camera.fov = computeFpFov(camera.aspect);
+      camera.updateProjectionMatrix();
+      applyFirstPersonCamera();
+      return;
+    }
+
+    keysPressed.clear();
+    moveInput.x = 0;
+    moveInput.y = 0;
+    velocity.x = 0;
+    velocity.z = 0;
+    bobAmount = 0;
+    if (nearbyAgentId !== null) {
+      nearbyAgentId = null;
+      onProximityChange?.(null);
+    }
+
+    const width = Math.max(1, container.clientWidth);
+    const height = Math.max(1, container.clientHeight);
+    const fit = computeFit(width, height);
+    fitDistance = fit.distance;
+    camera.fov = fit.fov;
+    camera.aspect = fit.aspect;
+    camera.updateProjectionMatrix();
+
+    const saved = savedOrbit;
+    const target = saved ? saved.target.clone() : baseTarget.clone();
+    const savedPosition = saved ? saved.position.clone() : defaultPosition(fit.distance);
+    const previousFit = saved ? saved.fitDistance : fit.distance;
+    const offset = savedPosition
+      .sub(target)
+      .multiplyScalar(fit.distance / Math.max(0.001, previousFit));
+    camera.position.copy(target).add(offset);
+    camera.rotation.order = 'XYZ';
+    controls.target.copy(target);
+    applyLimits(fit.distance);
+    controls.enabled = true;
+    controls.update();
+    savedOrbit = null;
+  }
+
+  function updateFirstPerson(dt) {
+    let inputX = 0;
+    let inputY = 0;
+    if (!controlsPaused) {
+      if (keysPressed.has('KeyW') || keysPressed.has('ArrowUp')) inputY -= 1;
+      if (keysPressed.has('KeyS') || keysPressed.has('ArrowDown')) inputY += 1;
+      if (keysPressed.has('KeyA') || keysPressed.has('ArrowLeft')) inputX -= 1;
+      if (keysPressed.has('KeyD') || keysPressed.has('ArrowRight')) inputX += 1;
+      inputX += moveInput.x;
+      inputY += moveInput.y;
+    }
+    let magnitude = Math.hypot(inputX, inputY);
+    if (magnitude > 1) {
+      inputX /= magnitude;
+      inputY /= magnitude;
+      magnitude = 1;
+    }
+    if (magnitude < 0.06) {
+      inputX = 0;
+      inputY = 0;
+      magnitude = 0;
+    }
+
+    const forward = -inputY;
+    const strafe = inputX;
+    const sinYaw = Math.sin(player.yaw);
+    const cosYaw = Math.cos(player.yaw);
+    const targetVx = (-sinYaw * forward + cosYaw * strafe) * PLAYER.speed;
+    const targetVz = (-cosYaw * forward - sinYaw * strafe) * PLAYER.speed;
+    const blend = controlsPaused ? 1 : 1 - Math.exp(-dt * (magnitude > 0 ? 12 : 16));
+    velocity.x += (targetVx - velocity.x) * blend;
+    velocity.z += (targetVz - velocity.z) * blend;
+    if (controlsPaused || Math.abs(velocity.x) < 0.002) velocity.x = 0;
+    if (controlsPaused || Math.abs(velocity.z) < 0.002) velocity.z = 0;
+
+    if (!controlsPaused) {
+      const resolved = resolvePlayerPosition(
+        player.x + velocity.x * dt,
+        player.z + velocity.z * dt,
+        PLAYER.radius,
+        colliders,
+        PLAYER_BOUNDS,
+      );
+      player.x = resolved.x;
+      player.z = resolved.z;
+      const speedRatio = Math.min(1, Math.hypot(velocity.x, velocity.z) / PLAYER.speed);
+      bobAmount += (speedRatio - bobAmount) * Math.min(1, dt * 10);
+      if (speedRatio > 0.05) bobPhase += dt * 8.2 * (0.55 + speedRatio * 0.45);
+    } else {
+      bobAmount += (0 - bobAmount) * Math.min(1, dt * 12);
+    }
+
+    applyFirstPersonCamera();
+
+    const nearest = findNearestAgent(player.x, player.z, stationPoints, PLAYER.interactRadius);
+    if (nearest !== nearbyAgentId) {
+      nearbyAgentId = nearest;
+      onProximityChange?.(nearest);
+    }
+  }
+
+  function setControlsPaused(next) {
+    const paused = Boolean(next);
+    if (paused === controlsPaused) return;
+    controlsPaused = paused;
+    if (controlsPaused) {
+      keysPressed.clear();
+      moveInput.x = 0;
+      moveInput.y = 0;
+      velocity.x = 0;
+      velocity.z = 0;
+    }
+  }
+
   function handleResize() {
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
     renderer.setSize(width, height, false);
+    if (firstPerson) {
+      camera.aspect = width / height;
+      camera.fov = computeFpFov(camera.aspect);
+      camera.updateProjectionMatrix();
+      return;
+    }
     const previousFit = fitDistance;
     const fit = computeFit(width, height);
     fitDistance = fit.distance;
@@ -545,6 +812,7 @@ export function createOfficeScene({ container, onSelectAgent }) {
   }
 
   function onPointerDown(event) {
+    if (firstPerson) return;
     if (!event.isPrimary) {
       downInfo = null;
       return;
@@ -553,7 +821,7 @@ export function createOfficeScene({ container, onSelectAgent }) {
   }
 
   function onPointerUp(event) {
-    if (!downInfo || event.isPrimary === false || downInfo.id !== event.pointerId) return;
+    if (firstPerson || !downInfo || event.isPrimary === false || downInfo.id !== event.pointerId) return;
     const info = downInfo;
     downInfo = null;
     if (info.button !== undefined && info.button !== 0) return;
@@ -571,7 +839,7 @@ export function createOfficeScene({ container, onSelectAgent }) {
   }
 
   function onPointerMove(event) {
-    if (event.pointerType !== 'mouse' || event.buttons !== 0) return;
+    if (firstPerson || event.pointerType !== 'mouse' || event.buttons !== 0) return;
     const { clientX, clientY } = event;
     if (hoverRaf) return;
     hoverRaf = requestAnimationFrame(() => {
@@ -593,6 +861,44 @@ export function createOfficeScene({ container, onSelectAgent }) {
     event.preventDefault();
   }
   renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+
+  // Teclado opcional para escritorio (WASD/flechas) dentro de primera persona.
+  const MOVE_KEYS = new Set([
+    'KeyW',
+    'KeyA',
+    'KeyS',
+    'KeyD',
+    'ArrowUp',
+    'ArrowDown',
+    'ArrowLeft',
+    'ArrowRight',
+  ]);
+
+  function isEditableTarget(target) {
+    if (!(target instanceof Element)) return false;
+    if (target.isContentEditable) return true;
+    const tag = target.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  }
+
+  function onKeyDown(event) {
+    if (!firstPerson || controlsPaused || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (!MOVE_KEYS.has(event.code) || isEditableTarget(event.target)) return;
+    event.preventDefault();
+    keysPressed.add(event.code);
+  }
+
+  function onKeyUp(event) {
+    keysPressed.delete(event.code);
+  }
+
+  function onWindowBlur() {
+    keysPressed.clear();
+  }
+
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('blur', onWindowBlur);
 
   /* ------------------------- Bucle de render ----------------------- */
   let agentsState = {};
@@ -619,14 +925,18 @@ export function createOfficeScene({ container, onSelectAgent }) {
     const dt = Math.min(Math.max(dtRaw, 0.001), 0.05);
     elapsed += dt;
 
-    if (resetAnimation) {
-      const t = Math.min(1, (now - resetAnimation.startedAt) / resetAnimation.duration);
-      const eased = 1 - Math.pow(1 - t, 3);
-      camera.position.lerpVectors(resetAnimation.fromPos, resetAnimation.toPos, eased);
-      controls.target.lerpVectors(resetAnimation.fromTarget, resetAnimation.toTarget, eased);
-      if (t >= 1) resetAnimation = null;
+    if (firstPerson) {
+      updateFirstPerson(dt);
+    } else {
+      if (resetAnimation) {
+        const t = Math.min(1, (now - resetAnimation.startedAt) / resetAnimation.duration);
+        const eased = 1 - Math.pow(1 - t, 3);
+        camera.position.lerpVectors(resetAnimation.fromPos, resetAnimation.toPos, eased);
+        controls.target.lerpVectors(resetAnimation.fromTarget, resetAnimation.toTarget, eased);
+        if (t >= 1) resetAnimation = null;
+      }
+      controls.update();
     }
-    controls.update();
 
     for (const station of stations) {
       const agent = agentsState?.[station.id];
@@ -667,6 +977,13 @@ export function createOfficeScene({ container, onSelectAgent }) {
   function onVisibility() {
     visible = !document.hidden;
     lastTime = performance.now();
+    if (!visible) {
+      keysPressed.clear();
+      moveInput.x = 0;
+      moveInput.y = 0;
+      velocity.x = 0;
+      velocity.z = 0;
+    }
   }
   document.addEventListener('visibilitychange', onVisibility);
 
@@ -688,11 +1005,50 @@ export function createOfficeScene({ container, onSelectAgent }) {
     setSelected(agentId) {
       selectedId = agentId || null;
     },
+    setFirstPerson(active) {
+      setFirstPersonMode(active);
+    },
+    setPaused(value) {
+      setControlsPaused(value);
+    },
+    setMoveInput(x = 0, y = 0) {
+      if (!firstPerson || controlsPaused) {
+        moveInput.x = 0;
+        moveInput.y = 0;
+        return;
+      }
+      let nx = Number(x) || 0;
+      let ny = Number(y) || 0;
+      const magnitude = Math.hypot(nx, ny);
+      if (magnitude > 1) {
+        nx /= magnitude;
+        ny /= magnitude;
+      }
+      moveInput.x = nx;
+      moveInput.y = ny;
+    },
+    lookBy(dx = 0, dy = 0) {
+      applyLookDelta(Number(dx) || 0, Number(dy) || 0);
+    },
     resetView() {
       resetView(false);
     },
     getCameraInfo() {
-      return { position: camera.position.toArray(), target: controls.target.toArray(), fitDistance, dpr: currentDpr };
+      return {
+        position: camera.position.toArray(),
+        target: controls.target.toArray(),
+        fitDistance,
+        dpr: currentDpr,
+        firstPerson,
+        paused: controlsPaused,
+        player: {
+          x: player.x,
+          z: player.z,
+          yaw: player.yaw,
+          pitch: player.pitch,
+        },
+        nearbyAgent: nearbyAgentId,
+      };
     },
     // Posición en pantalla de la etiqueta de un agente (útil para pruebas táctiles).
     getAgentScreenPoint(agentId) {
@@ -726,6 +1082,9 @@ export function createOfficeScene({ container, onSelectAgent }) {
       if (hoverRaf) cancelAnimationFrame(hoverRaf);
       resizeObserver.disconnect();
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointercancel', onPointerCancel);

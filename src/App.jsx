@@ -93,6 +93,8 @@ export default function App() {
   const [actionBusy, setActionBusy] = useState(null);
   const [stoppingAgents, setStoppingAgents] = useState({});
   const [toast, setToast] = useState(null);
+  const [firstPerson, setFirstPerson] = useState(false);
+  const [fpChatOpen, setFpChatOpen] = useState(false);
 
   const stateRef = useRef(null);
   const loadedRef = useRef(false);
@@ -372,6 +374,24 @@ export default function App() {
     [selectTarget],
   );
 
+  const handleToggleView = useCallback(() => {
+    setFirstPerson((prev) => !prev);
+    setFpChatOpen(false);
+  }, []);
+
+  const handleOpenFpChat = useCallback(
+    (agentId) => {
+      if (!AGENT_BY_ID[agentId]) return;
+      selectTarget(agentId, { haptic: true, fromScene: true });
+      setFpChatOpen(true);
+    },
+    [selectTarget],
+  );
+
+  const handleCloseFpChat = useCallback(() => {
+    setFpChatOpen(false);
+  }, []);
+
   const handleDraftChange = useCallback(
     (text) => {
       updateDraft(target, text);
@@ -483,12 +503,18 @@ export default function App() {
     Boolean(stoppingAgents[target]) || (actionBusy?.type === 'stop' && actionBusy.agentId === target);
 
   return (
-    <main className="app">
+    <main
+      className={`app${firstPerson ? ' view-fp' : ''}${firstPerson && fpChatOpen ? ' fp-chat-open' : ''}`}
+    >
       <OfficeStage
         agents={office.agents}
         selectedAgent={target === TEAM ? null : target}
         onSelectAgent={handleSceneSelect}
         connection={connection}
+        firstPerson={firstPerson}
+        onToggleFirstPerson={handleToggleView}
+        onTalk={handleOpenFpChat}
+        controlsPaused={firstPerson && (fpChatOpen || Boolean(pickerAgent))}
       />
       <ChatPanel
         office={office}
@@ -504,6 +530,7 @@ export default function App() {
         freeBusy={freeBusy}
         stopping={stopping}
         connection={connection}
+        onClose={firstPerson && fpChatOpen ? handleCloseFpChat : undefined}
       />
       {pickerMeta ? (
         <ModelPicker

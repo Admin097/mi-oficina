@@ -12,6 +12,7 @@ import {
   AlertIcon,
   BranchIcon,
   ChevronDownIcon,
+  CloseIcon,
   SendIcon,
   SparkIcon,
   StopIcon,
@@ -247,6 +248,7 @@ export default function ChatPanel({
   freeBusy,
   stopping,
   connection,
+  onClose,
 }) {
   const isTeam = target === TEAM;
   const meta = isTeam ? null : AGENT_BY_ID[target];
@@ -449,10 +451,21 @@ export default function ChatPanel({
 
   return (
     <section
-      className={`panel ${isTeam ? 'panel-team' : 'panel-agent'}`}
+      className={`panel ${isTeam ? 'panel-team' : 'panel-agent'}${onClose ? ' has-close' : ''}`}
       style={{ '--target-color': isTeam ? '#2f7f76' : meta.color, '--target-soft': isTeam ? '#e4f1ee' : meta.soft }}
       aria-label="Chat de Mi Oficina"
     >
+      {onClose ? (
+        <button
+          type="button"
+          className="panel-close"
+          onClick={onClose}
+          aria-label="Cerrar chat y volver a caminar"
+          title="Cerrar chat"
+        >
+          <CloseIcon size={20} />
+        </button>
+      ) : null}
       <nav className="roster" aria-label="Elige con quién hablar">
         <button
           type="button"
