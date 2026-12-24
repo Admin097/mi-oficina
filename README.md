@@ -77,6 +77,39 @@ PORT=8080 npm start     # y abre http://127.0.0.1:8080
 
 > **Importante:** el servidor solo acepta conexiones desde el propio dispositivo (`127.0.0.1`/`localhost`). No lo expone a tu red Wi-Fi ni a Internet a propósito, para que nadie más pueda dar órdenes a tus agentes. No uses túneles ni proxies inversos para saltarte esta protección.
 
+### Arrancar y parar desde OpenCode: `/oficina` y `/oficina-parar`
+
+El repositorio incluye dos comandos personalizados de OpenCode (en `.opencode/commands/`):
+
+- **`/oficina`**: arranca el servidor de Mi Oficina **en segundo plano** (no bloquea la sesión de OpenCode) y te dice la dirección para abrirla en el navegador del celular. Si ya estaba arrancada con `/oficina`, no arranca otra: te recuerda la dirección. Si el puerto `4317` está ocupado por otro programa, elige el siguiente libre (4318, 4319…).
+- **`/oficina-parar`**: detiene el servidor que arrancó `/oficina` y confirma que el proceso terminó y el puerto quedó libre.
+
+Para usarlos, abre OpenCode dentro de la carpeta del proyecto (o define `MI_OFICINA_HOME` con su ruta) y escribe:
+
+```text
+/oficina
+```
+
+Verás la dirección, por ejemplo `http://127.0.0.1:4317`; ábrela en el navegador del celular. Cuando termines:
+
+```text
+/oficina-parar
+```
+
+Detalles útiles:
+
+- El servidor en segundo plano guarda su PID y su puerto en `data/oficina-bg.json`, y su registro en `data/oficina.log` (ambos dentro de `data/`, que git ignora).
+- Si quieres usar `/oficina` y `/oficina-parar` desde **cualquier** carpeta, copia los comandos a tu configuración global de OpenCode:
+
+  ```bash
+  mkdir -p ~/.config/opencode/commands
+  cp .opencode/commands/oficina.md .opencode/commands/oficina-parar.md ~/.config/opencode/commands/
+  ```
+
+  Con OpenCode abierto en otra carpeta, indica dónde está Mi Oficina con `export MI_OFICINA_HOME=~/mi-oficina` (si lo clonaste en `~/mi-oficina`, se encuentra solo).
+- `/oficina-parar` solo cierra el servidor arrancado con `/oficina`. Si arrancaste la oficina a mano con `npm start`, detenla con `Ctrl+C` en esa terminal.
+- Si prefieres fijar el puerto, exporta `PORT` antes (por ejemplo `PORT=8080`); si ese puerto está ocupado, `/oficina` te avisa y no arranca nada.
+
 ### Consejos para el navegador del celular
 
 - Gira el teléfono en cualquier momento: la escena y el chat se recolocan solos (vertical: chat abajo; horizontal: chat a la derecha) y no se pierde nada de lo escrito ni de la conversación.
