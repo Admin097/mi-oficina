@@ -1,0 +1,27 @@
+{
+  "name": "mi-oficina",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Mi Oficina: una oficina 3D móvil con un jefe y tres agentes OpenCode (programador, revisor y tester).",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "build": "vite build",
+    "go": "npm run build && npm start",
+    "test": "node --test test/*.test.js",
+    "check": "npm test && npm run build"
+  },
+  "dependencies": {
+    "@fontsource-variable/nunito": "^5.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^5.2.0",
+    "vite": "^7.3.8"
+  }
+}
